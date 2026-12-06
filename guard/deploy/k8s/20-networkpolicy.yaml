@@ -1,0 +1,149 @@
+# Сетевые политики — архитектурная основа паттерна.
+#
+# Ключевое свойство: защищаемое приложение (model-service) принимает
+# соединения ТОЛЬКО от шлюза. Даже получив доступ к сети кластера, нарушитель
+# не может обратиться к модели напрямую и обязан пройти через точку применения
+# решений, где ведётся поведенческий контроль. Без этих политик паттерн
+# вырождается в необязательную обёртку, которую можно обойти.
+
+---
+# Базовое правило: запрещён любой входящий трафик, не разрешённый явно.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: guard
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+
+---
+# Шлюз: принимает трафик от контроллера Ingress и от системы мониторинга.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-gateway
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: api-gateway}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {name: ingress-nginx}
+        - namespaceSelector:
+            matchLabels: {name: monitoring}
+      ports:
+        - {protocol: TCP, port: 8080}
+
+---
+# Защищаемое приложение: входящие соединения только от шлюза.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-model
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: model-service}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: api-gateway}
+      ports:
+        - {protocol: TCP, port: 8083}
+    - from:
+        - namespaceSelector:
+            matchLabels: {name: monitoring}
+      ports:
+        - {protocol: TCP, port: 8083}
+
+---
+# Сервис безопасности: обращения только от шлюза (плюс сбор метрик).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-security
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: security-service}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: api-gateway}
+      ports:
+        - {protocol: TCP, port: 8082}
+    - from:
+        - namespaceSelector:
+            matchLabels: {name: monitoring}
+      ports:
+        - {protocol: TCP, port: 8082}
+
+---
+# Сервис аутентификации: доступен шлюзу и внешним пользователям через шлюз.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-auth
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: auth-service}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: api-gateway}
+        - namespaceSelector:
+            matchLabels: {name: ingress-nginx}
+        - namespaceSelector:
+            matchLabels: {name: monitoring}
+      ports:
+        - {protocol: TCP, port: 8081}
+
+---
+# Сервис аудита: принимает события от шлюза и сервиса безопасности.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-audit
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: audit-service}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: api-gateway}
+        - podSelector:
+            matchLabels: {app: security-service}
+        - namespaceSelector:
+            matchLabels: {name: monitoring}
+      ports:
+        - {protocol: TCP, port: 8084}
+
+---
+# Исходящий трафик защищаемого приложения ограничен: модель не должна
+# инициировать соединения во внешнюю сеть. Разрешён только DNS.
+# Мера противодействует скрытой передаче обучающих данных (УБИ.111).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-model-egress
+  namespace: guard
+spec:
+  podSelector:
+    matchLabels: {app: model-service}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

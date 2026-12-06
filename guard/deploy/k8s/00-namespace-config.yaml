@@ -1,0 +1,49 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: guard
+  labels:
+    name: guard
+    # Профили безопасности подов: запрет привилегированных контейнеров
+    # и повышения прав — мера противодействия УБИ.223 и УБИ.225.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guard-config
+  namespace: guard
+data:
+  # Адреса микросервисов внутри кластера (DNS сервисов Kubernetes).
+  QG_AUTH_URL: "http://auth-service:8081"
+  QG_SECURITY_URL: "http://security-service:8082"
+  QG_MODEL_URL: "http://model-service:8083"
+  QG_AUDIT_URL: "http://audit-service:8084"
+  QG_HTTP_KEEPALIVE: "true"
+
+  # Режим работы механизма защиты. При вводе в эксплуатацию рекомендуется
+  # сначала установить "false" (режим наблюдения), убедиться по витринам
+  # Grafana в отсутствии ложных срабатываний и затем включить применение.
+  QG_ENFORCE: "true"
+
+  # Пороги политики градуированного реагирования.
+  QG_RISK_DEGRADE_THRESHOLD: "0.35"
+  QG_RISK_LABEL_ONLY_THRESHOLD: "0.50"
+  QG_RISK_THROTTLE_THRESHOLD: "0.65"
+  QG_RISK_BLOCK_THRESHOLD: "0.80"
+  QG_ESCALATION_LIMIT: "40"
+  QG_BLOCK_TTL_SECONDS: "3600"
+
+  # Параметры окна наблюдения и огрубления ответа.
+  QG_WINDOW_SECONDS: "300"
+  QG_WINDOW_MAX_REQUESTS: "400"
+  QG_QUANTIZATION_STEP: "0.10"
+  QG_NOISE_SCALE: "0.05"
+  QG_BASELINE_GUARD: "none"
+# Секрет guard-secrets в состав манифестов не входит, чтобы значение не попало
+# в систему контроля версий. Он создаётся на кластере командой:
+#   kubectl -n guard create secret generic guard-secrets \
+#     --from-literal=QG_JWT_SECRET="$(openssl rand -base64 48)"

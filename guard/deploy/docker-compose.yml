@@ -1,0 +1,140 @@
+# Развёртывание паттерна Guard средствами Docker Compose.
+#
+# Сетевая схема реализует основное архитектурное ограничение паттерна:
+# извне доступен только шлюз, а защищаемое приложение (model-service)
+# и сервис безопасности размещены во внутренней сети без публикации портов.
+# Обратиться к модели в обход механизма защиты из внешней сети невозможно.
+
+name: guard
+
+x-service-base: &service-base
+  build:
+    context: ..
+    dockerfile: deploy/docker/Dockerfile
+  image: guard:1.0.0
+  restart: unless-stopped
+  environment: &common-env
+    QG_JWT_SECRET: ${QG_JWT_SECRET:?переменная QG_JWT_SECRET должна быть задана}
+    QG_AUTH_URL: http://auth-service:8081
+    QG_SECURITY_URL: http://security-service:8082
+    QG_MODEL_URL: http://model-service:8083
+    QG_AUDIT_URL: http://audit-service:8084
+    QG_HTTP_KEEPALIVE: "true"
+  networks:
+    - internal
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  tmpfs:
+    - /tmp
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512M
+
+services:
+  api-gateway:
+    <<: *service-base
+    container_name: qg-api-gateway
+    environment:
+      <<: *common-env
+      SERVICE_APP: pattern_guard.services.gateway.app:app
+      SERVICE_PORT: "8080"
+    ports:
+      - "8080:8080"          # единственный порт, опубликованный наружу
+    networks:
+      - internal
+      - edge
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      security-service:
+        condition: service_healthy
+      model-service:
+        condition: service_healthy
+
+  auth-service:
+    <<: *service-base
+    container_name: qg-auth-service
+    environment:
+      <<: *common-env
+      SERVICE_APP: pattern_guard.services.auth_service.app:app
+      SERVICE_PORT: "8081"
+
+  security-service:
+    <<: *service-base
+    container_name: qg-security-service
+    environment:
+      <<: *common-env
+      SERVICE_APP: pattern_guard.services.security_service.app:app
+      SERVICE_PORT: "8082"
+      QG_ENFORCE: "true"
+      QG_RISK_DEGRADE_THRESHOLD: "0.35"
+      QG_RISK_LABEL_ONLY_THRESHOLD: "0.50"
+      QG_RISK_THROTTLE_THRESHOLD: "0.65"
+      QG_RISK_BLOCK_THRESHOLD: "0.80"
+      QG_ESCALATION_LIMIT: "40"
+
+  model-service:
+    <<: *service-base
+    container_name: qg-model-service
+    environment:
+      <<: *common-env
+      SERVICE_APP: pattern_guard.services.model_service.app:app
+      SERVICE_PORT: "8083"
+
+  audit-service:
+    <<: *service-base
+    container_name: qg-audit-service
+    environment:
+      <<: *common-env
+      SERVICE_APP: pattern_guard.services.audit_service.app:app
+      SERVICE_PORT: "8084"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: qg-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - internal
+      - edge
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: qg-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_ADMIN_PASSWORD:?переменная GF_ADMIN_PASSWORD должна быть задана}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - edge
+      - internal
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: false          # требуется для доступа Prometheus к метрикам
+
+volumes:
+  prometheus-data:
+  grafana-data:

@@ -1,0 +1,59 @@
+# Правила оповещения о признаках реализации угрозы УБИ.219.
+groups:
+  - name: guard-security
+    rules:
+      - alert: ПризнакиИзвлеченияОбучающихДанных
+        expr: increase(qg_alerts_total{severity=~"high|critical"}[5m]) > 10
+        for: 2m
+        labels:
+          severity: warning
+          threat: "УБИ.219"
+        annotations:
+          summary: "Устойчивые признаки атаки извлечения обучающих данных"
+          description: >-
+            За последние 5 минут зарегистрировано более 10 срабатываний
+            высокого уровня. Требуется разбор инцидента в журнале аудита.
+
+      - alert: СубъектЗаблокирован
+        expr: qg_blocked_subjects > 0
+        for: 1m
+        labels:
+          severity: critical
+          threat: "УБИ.219"
+        annotations:
+          summary: "Механизм защиты заблокировал субъект доступа"
+          description: "Число заблокированных субъектов: {{ $value }}."
+
+      - alert: ВысокаяДоляОтказов
+        expr: >-
+          sum(rate(qg_requests_total{decision=~"block|throttle"}[5m]))
+          / sum(rate(qg_requests_total[5m])) > 0.3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Более 30 % обращений отклоняется механизмом защиты"
+          description: >-
+            Возможна как массовая атака, так и ошибка настройки порогов.
+            Требуется проверка распределения qg_risk_score.
+
+      - alert: МеханизмЗащитыНедоступен
+        expr: up{service="security-service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Сервис безопасности недоступен"
+          description: >-
+            Шлюз работает по схеме fail-closed и отклоняет все обращения
+            к защищаемому приложению.
+
+      - alert: ПревышениеБюджетаЗадержки
+        expr: >-
+          histogram_quantile(0.95, sum(rate(qg_decision_latency_seconds_bucket[5m])) by (le))
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Время принятия решения превышает 50 мс (95-й процентиль)"

@@ -1,0 +1,59 @@
+# Горизонтальное масштабирование, бюджеты доступности и точка входа.
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-gateway
+  namespace: guard
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: api-gateway}
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: api-gateway, namespace: guard}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: api-gateway}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guard
+  namespace: guard
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Грубое ограничение на уровне точки входа. Тонкий поведенческий контроль
+    # выполняет сервис безопасности; ограничение на Ingress лишь отсекает
+    # заведомо избыточные потоки и снижает нагрузку на механизм защиты.
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+    nginx.ingress.kubernetes.io/limit-connections: "20"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [scoring.example.ru]
+      secretName: guard-tls
+  rules:
+    - host: scoring.example.ru
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port: {number: 8080}
+          - path: /auth
+            pathType: Prefix
+            backend:
+              service:
+                name: auth-service
+                port: {number: 8081}

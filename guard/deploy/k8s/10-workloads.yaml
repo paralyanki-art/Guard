@@ -1,0 +1,292 @@
+# Развёртывания и сервисы пяти микросервисов паттерна Guard.
+#
+# Все контейнеры запускаются от непривилегированной учётной записи,
+# с файловой системой только для чтения и без возможности повышения прав.
+# Шлюз и сервис безопасности масштабируются горизонтально (см. 30-autoscaling.yaml).
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: guard
+  namespace: guard
+automountServiceAccountToken: false
+
+# ============================== api-gateway ==================================
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: guard
+  labels: {app: api-gateway, part-of: guard, tier: edge}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: api-gateway}
+  template:
+    metadata:
+      labels: {app: api-gateway, part-of: guard, tier: edge}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: guard
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api-gateway
+          image: guard:1.0.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: SERVICE_APP, value: "pattern_guard.services.gateway.app:app"}
+            - {name: SERVICE_PORT, value: "8080"}
+          envFrom:
+            - configMapRef: {name: guard-config}
+            - secretRef: {name: guard-secrets}
+          ports:
+            - {containerPort: 8080, name: http}
+          resources:
+            requests: {cpu: "200m", memory: "192Mi"}
+            limits: {cpu: "1000m", memory: "512Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway
+  namespace: guard
+  labels: {app: api-gateway}
+spec:
+  selector: {app: api-gateway}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+
+# ============================== auth-service =================================
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service
+  namespace: guard
+  labels: {app: auth-service, part-of: guard, tier: internal}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: auth-service}
+  template:
+    metadata:
+      labels: {app: auth-service, part-of: guard, tier: internal}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+    spec:
+      serviceAccountName: guard
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: auth-service
+          image: guard:1.0.0
+          env:
+            - {name: SERVICE_APP, value: "pattern_guard.services.auth_service.app:app"}
+            - {name: SERVICE_PORT, value: "8081"}
+          envFrom:
+            - configMapRef: {name: guard-config}
+            - secretRef: {name: guard-secrets}
+          ports: [{containerPort: 8081, name: http}]
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8081}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: {name: auth-service, namespace: guard, labels: {app: auth-service}}
+spec:
+  selector: {app: auth-service}
+  ports: [{name: http, port: 8081, targetPort: 8081}]
+
+# ============================ security-service ===============================
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: security-service
+  namespace: guard
+  labels: {app: security-service, part-of: guard, tier: security}
+spec:
+  # Поведенческие профили хранятся в памяти экземпляра, поэтому используется
+  # одна реплика; для нескольких реплик нужно общее хранилище профилей (Redis).
+  replicas: 1
+  selector:
+    matchLabels: {app: security-service}
+  template:
+    metadata:
+      labels: {app: security-service, part-of: guard, tier: security}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8082"
+    spec:
+      serviceAccountName: guard
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: security-service
+          image: guard:1.0.0
+          env:
+            - {name: SERVICE_APP, value: "pattern_guard.services.security_service.app:app"}
+            - {name: SERVICE_PORT, value: "8082"}
+          envFrom:
+            - configMapRef: {name: guard-config}
+            - secretRef: {name: guard-secrets}
+          ports: [{containerPort: 8082, name: http}]
+          resources:
+            requests: {cpu: "300m", memory: "256Mi"}
+            limits: {cpu: "1500m", memory: "768Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8082}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: {name: security-service, namespace: guard, labels: {app: security-service}}
+spec:
+  selector: {app: security-service}
+  ports: [{name: http, port: 8082, targetPort: 8082}]
+
+# ============================== model-service ================================
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-service
+  namespace: guard
+  labels: {app: model-service, part-of: guard, tier: protected}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: model-service}
+  template:
+    metadata:
+      labels: {app: model-service, part-of: guard, tier: protected}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8083"
+    spec:
+      serviceAccountName: guard
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: model-service
+          image: guard:1.0.0
+          env:
+            - {name: SERVICE_APP, value: "pattern_guard.services.model_service.app:app"}
+            - {name: SERVICE_PORT, value: "8083"}
+          envFrom:
+            - configMapRef: {name: guard-config}
+            - secretRef: {name: guard-secrets}
+          ports: [{containerPort: 8083, name: http}]
+          resources:
+            requests: {cpu: "300m", memory: "384Mi"}
+            limits: {cpu: "1500m", memory: "1Gi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8083}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: {name: model-service, namespace: guard, labels: {app: model-service}}
+spec:
+  selector: {app: model-service}
+  ports: [{name: http, port: 8083, targetPort: 8083}]
+
+# ============================== audit-service ================================
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-service
+  namespace: guard
+  labels: {app: audit-service, part-of: guard, tier: security}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: audit-service}
+  template:
+    metadata:
+      labels: {app: audit-service, part-of: guard, tier: security}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8084"
+    spec:
+      serviceAccountName: guard
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: audit-service
+          image: guard:1.0.0
+          env:
+            - {name: SERVICE_APP, value: "pattern_guard.services.audit_service.app:app"}
+            - {name: SERVICE_PORT, value: "8084"}
+          envFrom:
+            - configMapRef: {name: guard-config}
+            - secretRef: {name: guard-secrets}
+          ports: [{containerPort: 8084, name: http}]
+          resources:
+            requests: {cpu: "100m", memory: "256Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8084}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: {name: audit-service, namespace: guard, labels: {app: audit-service}}
+spec:
+  selector: {app: audit-service}
+  ports: [{name: http, port: 8084, targetPort: 8084}]
