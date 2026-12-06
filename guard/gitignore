@@ -1,0 +1,24 @@
+# Python and local environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.ruff_cache/
+.mypy_cache/
+
+# Credentials and generated files
+.env
+.env.*
+!.env.example
+artifacts/
+*.log
+*.pem
+*.key
+*.tgz
+*.zip
+build/
+dist/
